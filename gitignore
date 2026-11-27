@@ -1,0 +1,10 @@
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+.DS_Store
+ggplot_figures/
+Group_3_Analysis.html
+Group_3_Analysis.docx
+Group_3_Analysis_files/
+Heart_disease_cleveland_new.csv
