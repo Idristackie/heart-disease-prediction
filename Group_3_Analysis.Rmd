@@ -1,0 +1,688 @@
+---
+title: "Chapter Four: Results and Discussion"
+subtitle: "Heart disease risk prediction: A comparative analysis of statistical and machine learning models"
+date: "`r format(Sys.Date(), '%B %Y')`"
+output:
+  word_document:
+    toc: true
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+
+
+```{r setup}
+
+# install.packages(c("knitr", "tidyverse", "rmarkdown", "ggplot2", "ggdendro",
+#                    "rpart", "rpart.plot", "randomForest", "pROC"))
+
+# Load packages used below. rpart.plot is used only to print the rule table.
+library(knitr) ## Used to generate dynamic reports by combining R code, results, and formatted text.
+
+library(ggplot2) ## Used to create customized and high-quality data visualizations and graphs.
+
+library(ggdendro) ## Used to create and customize dendrograms from hierarchical clustering results.
+
+library(rpart) ## Used to build classification and regression decision tree models.
+
+library(rpart.plot) ## Used to visualize decision trees created with rpart
+
+library(randomForest) ## Used to build random forest models for classification and regression.
+
+library(pROC) ## Used to analyze and visualize ROC curves and calculate the AUC for classification models.
+
+library(tidyverse) ## Used to clean, transform, and visualize data using a unified, readable syntax.
+
+# Show code and warnings in the knitted document. Save clear, high-resolution graphs.
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = TRUE, error = FALSE,
+  fig.width = 8, fig.height = 5, dpi = 1080, fig.path = "ggplot_figures/"
+)
+
+# Apply the same readable style and disease colours to all ggplot figures.
+theme_set(theme_minimal(base_size = 12))
+disease_colours <- c("No" = "#2878A5", "Yes" = "#C66B28")
+set.seed(123)
+```
+
+# 4.1 Introduction
+
+This chapter compares Logistic Regression, Decision Tree and Random Forest using the Cleveland dataset. It follows Chapter Three. It contain all 13 predictors, a stratified 80:20 split, seed 123, and five repetitions of stratified 10-fold cross-validation.
+
+# 4.2 Data audit
+
+```{r import}
+# import the csv  file
+heart <- read.csv("Heart_disease_cleveland_new.csv")
+
+predictors <- c("age", "sex", "cp", "trestbps", "chol", "fbs", "restecg",
+                "thalach", "exang", "oldpeak", "slope", "ca", "thal")
+```
+
+
+```{r}
+# Report missing values and possible repeated records before analysis.
+missing <- data.frame(
+  Variable = names(heart), 
+  Missing = colSums(is.na(heart))
+  )
+
+kable(missing, caption = "Table 4.1: Missing-value audit")
+duplicate_count <- sum(duplicated(heart))
+```
+
+
+```{r}
+summary(heart)
+```
+
+The data contains 303 records and 13 predictors. There are no missing values and no exact duplicate records. Therefore, no imputation or case deletion was required.
+
+
+```{r variable-types}
+# defining continuous and categorical variables
+
+continuous <- c("age", "trestbps", "chol", "thalach", "oldpeak")
+categorical <- c("sex", "cp", "fbs", "restecg", "exang", "slope", "thal")
+```
+
+
+```{r factors}
+# Converting coded variables into factors
+
+heart$cp <- factor(heart$cp, levels = 0:3)
+heart$restecg <- factor(heart$restecg, levels = 0:2)
+heart$slope <- factor(heart$slope, levels = 0:2)
+heart$thal <- factor(heart$thal, levels = 1:3)
+heart$target <- factor(heart$target, levels = c(0, 1), 
+                       labels = c("No", "Yes"))
+```
+
+# 4.3 Patient characteristics and exploratory comparisons
+
+The following summaries describe the complete sample. 
+
+```{r outcome}
+# Count patients in each outcome group, then calculate percentages.
+outcome <- table(heart$target)
+outcome_table <- data.frame(
+  Status = names(outcome), ## The disease status
+  Number = as.vector(outcome), ## The number of patients
+  Percent = 100 * as.vector(outcome) / nrow(heart) ## The percentage of patients
+)
+kable(outcome_table, digits = 1, caption = "Table 4.2: Heart disease status")
+
+# geom_col uses the counts already calculated above; it does not count rows again.
+ggplot(outcome_table, aes(x = Status, y = Number, fill = Status)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = Number), vjust = -0.4) +
+  scale_fill_manual(values = disease_colours, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = "Heart disease status", x = "Disease present", y = "Number of patients")
+```
+
+There are 139 patients with heart disease and 164 patients without heart disease.
+
+```{r continuous-summary}
+# A loop repeats the same simple calculation for each variable and group.
+descriptive <- data.frame() ## empty table
+for (variable in c(continuous, "ca")) {
+  for (group in c("All", "No", "Yes")) {
+    x <- heart[[variable]]
+    if (group != "All") x <- x[heart$target == group]
+    descriptive <- rbind(descriptive, data.frame(
+      Variable = variable, Group = group, N = length(x), Mean = mean(x),
+      SD = sd(x), Median = median(x), IQR = IQR(x), Min = min(x), Max = max(x)))
+  }
+}
+kable(descriptive, digits = 2, caption = "Table 4.3: Numerical patient characteristics")
+```
+
+```{r numerical-plots, fig.height=8}
+# Put the five measurements into one long table for faceted graphs.
+# Each patient appears once per variable. No modelling data are changed.
+library(tidyverse)
+continuous_plot_data <- heart %>%
+  select(all_of(continuous), Disease = target) %>%
+  pivot_longer(
+    cols = all_of(continuous),
+    names_to = "Variable",
+    values_to = "Value"
+  )
+
+# Histograms show counts. Free scales accommodate the different measurement units.
+ggplot(continuous_plot_data, aes(x = Value)) +
+  geom_histogram(bins = 20, fill = "#2878A5", colour = "white") +
+  facet_wrap(~ Variable, scales = "free", ncol = 2) +
+  labs(title = "Distributions of continuous predictors", x = "Recorded value", y = "Patients")
+
+# Density curves show distribution shape; the area under each curve is one.
+ggplot(continuous_plot_data, aes(x = Value, colour = Disease, linetype = Disease)) +
+  geom_density(linewidth = 0.8) +
+  facet_wrap(~ Variable, scales = "free", ncol = 2) +
+  scale_colour_manual(values = disease_colours) +
+  labs(title = "Predictor distributions by disease status", x = "Recorded value", y = "Density") +
+  theme(legend.position = "bottom")
+
+# The middle line is the median; the box covers the middle 50% of observations.
+# Points beyond the whiskers are flagged values, not automatic data errors.
+ggplot(continuous_plot_data, aes(x = Disease, y = Value, fill = Disease)) +
+  geom_boxplot(width = 0.55) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  scale_fill_manual(values = disease_colours, guide = "none") +
+  labs(title = "Continuous predictors by disease status", x = "Disease present", y = "Recorded value")
+```
+
+```{r categorical-summary, results='asis'}
+# Display an explicit category column so numeric category labels are not lost.
+# Percentages use the total number of patients in each disease group.
+for (variable in categorical) {
+  category_counts <- table(Category = heart[[variable]], Disease = heart$target)
+  category_table <- data.frame(
+    Category = rownames(category_counts),
+    No_count = category_counts[, "No"],
+    Yes_count = category_counts[, "Yes"],
+    No_percent = 100 * category_counts[, "No"] / sum(heart$target == "No"),
+    Yes_percent = 100 * category_counts[, "Yes"] / sum(heart$target == "Yes")
+  )
+  cat("\n\n**", variable, "**\n\n", sep = "")
+  print(kable(category_table, digits = 1, row.names = FALSE))
+}
+```
+
+```{r categorical-plots, fig.height=8}
+# Build one row per patient and categorical variable, retaining recorded codes.
+categorical_plot_data <- heart %>%
+  mutate(across(all_of(categorical), as.character)) %>%
+  select(all_of(categorical), Disease = target) %>%
+  pivot_longer(
+    cols = all_of(categorical),
+    names_to = "Variable",
+    values_to = "Category"
+  )
+
+# Side-by-side bars compare counts within each recorded category.
+ggplot(categorical_plot_data, aes(x = Category, fill = Disease)) +
+  geom_bar(position = "dodge") +
+  facet_wrap(~ Variable, scales = "free_x", ncol = 3) +
+  scale_fill_manual(values = disease_colours) +
+  labs(title = "Categorical predictors by disease status", x = "Recorded category", y = "Patients") +
+  theme(legend.position = "bottom")
+
+# These within-category percentages have a different denominator from Table 4.3.
+ggplot(categorical_plot_data, aes(x = Category, fill = Disease)) +
+  geom_bar(position = "fill") +
+  facet_wrap(~ Variable, scales = "free_x", ncol = 3) +
+  scale_fill_manual(values = disease_colours) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(title = "Disease composition within each category", x = "Recorded category", y = "Within-category percentage") +
+  theme(legend.position = "bottom")
+```
+
+## statistical methodology used for bivariate analysis
+
+Welch t-tests compare means for age and maximum heart rate. Mann-Whitney tests compare right-skewed blood pressure, cholesterol and ST depression, and the discrete vessel count. 
+
+Categorical comparisons use Fisher's exact test when any expected count is below five. Otherwise they use Pearson's chi-square test.
+
+```{r association-tests}
+# Store one row per exploratory test. These tests do not remove predictors.
+tests <- data.frame()
+for (variable in c(continuous, "ca")) {
+  x <- heart[[variable]][heart$target == "No"]
+  y <- heart[[variable]][heart$target == "Yes"]
+  if (variable %in% c("trestbps", "chol", "oldpeak", "ca")) {
+    # Tied measurements require an approximate rank-test p-value.
+    result <- wilcox.test(x, y, exact = FALSE)
+    method <- "Mann-Whitney U"
+  } else {
+    # R uses Welch's test by default; equal variances are not assumed.
+    result <- t.test(x, y)
+    method <- "Welch t-test"
+  }
+  tests <- rbind(tests, data.frame(Variable = variable, Test = method, P = result$p.value))
+}
+
+
+for (variable in categorical) {
+  counts <- table(heart[[variable]], heart$target)
+  # First inspect expected counts. Sparse tables are tested with Fisher below.
+  result <- suppressWarnings(chisq.test(counts, correct = FALSE))
+  method <- "Pearson chi-square"
+  if (any(result$expected < 5)) {
+    result <- fisher.test(counts, workspace = 2e7)
+    method <- "Fisher exact"
+  }
+  tests <- rbind(tests, data.frame(Variable = variable, Test = method, P = result$p.value))
+}
+kable(tests, digits = 4, caption = "Table 4.4: Exploratory group comparisons")
+kable(cor(heart[, continuous]), digits = 2,
+      caption = "Table 4.5: Correlation between continuous predictors")
+```
+
+Bivariate analysis was conducted to examine the relationship between individual predictor variables and heart disease status. Continuous variables were compared between patients with and without heart disease using Welch's independent-samples t-test or the Mann–Whitney U test, as appropriate. Categorical variables were assessed using Pearson's chi-square test, with Fisher's exact test used when expected cell frequencies were below 5. Pearson correlation coefficients were also calculated to assess linear associations among continuous predictors.
+
+
+
+
+# 4.4 Training, preprocessing and validation
+
+```{r split}
+set.seed(123)
+# Select 80% of each outcome group for training.
+no_rows <- which(heart$target == "No")
+yes_rows <- which(heart$target == "Yes")
+# floor rounds each class-specific training count down to an integer.
+train_rows <- sort(c(sample(no_rows, floor(0.8 * length(no_rows))),
+                     sample(yes_rows, floor(0.8 * length(yes_rows)))))
+training <- heart[train_rows, ]
+testing <- heart[-train_rows, ]
+kable(rbind(Training = table(training$target), Test = table(testing$target)),
+      caption = "Table 4.6: Outcome counts in the two subsets")
+```
+### comment
+This code randomly divides the heart disease dataset into approximately 80% training and 20% testing data while preserving the representation of patients with and without heart disease in both subsets, then displays the outcome counts to verify the split.
+
+
+
+
+The dataset was divided into training and testing groups while keeping the disease groups represented. Logistic Regression and tree models converted categorical variables differently. Logistic Regression also standardized continuous variables, while tree models kept their original measurements. Although the conversion created 18 and 22 model columns, both models still used the same 13 original predictors. For Random Forest, 4 of the 22 available columns were randomly considered at each tree split.
+
+```{r prepare-helper}
+# Helper 1: turn each categorical variable into columns containing 0 or 1.
+# For example, cp3 = 1 means the patient's recorded chest-pain code is 3.
+encode_categories <- function(data, use_reference_category) {
+  factor_variables <- c("cp", "restecg", "slope", "thal")
+  numeric_variables <- setdiff(predictors, factor_variables)
+  encoded_data <- data[, numeric_variables]
+
+  for (variable in factor_variables) {
+    category_levels <- levels(data[[variable]])
+
+    # LR omits the first level to avoid perfect collinearity with its intercept.
+    # DT and RF keep an indicator for every category.
+    if (use_reference_category) {
+      category_levels <- category_levels[-1]
+    }
+
+    for (category in category_levels) {
+      column_name <- paste0(variable, category)
+      encoded_data[[column_name]] <- as.numeric(data[[variable]] == category)
+    }
+  }
+  return(encoded_data)
+}
+
+# Helper 2: learn preprocessing from fitting rows and apply it to new rows.
+# New rows mean a validation fold during CV, or the test set at final evaluation.
+
+## Prepare the testing data using the preprocessing information learned from the training data for Logistic Regression.
+
+prepare_data <- function(train, new_data, lr = TRUE) {
+  if (lr) {
+    for (variable in continuous) {
+      training_mean <- mean(train[[variable]])
+      training_sd <- sd(train[[variable]])
+      if (training_sd == 0) {
+        stop("A continuous predictor has no variation in the fitting data.")
+      }
+
+      # Both datasets use the SAME mean and SD, learned only from fitting rows.
+      train[[variable]] <- (train[[variable]] - training_mean) / training_sd
+      new_data[[variable]] <- (new_data[[variable]] - training_mean) / training_sd
+    }
+  }
+
+  # Tree models skip the scaling block above and keep the original clinical units.
+  training_predictors <- encode_categories(train, use_reference_category = lr)
+  new_predictors <- encode_categories(new_data, use_reference_category = lr)
+  return(list(train = training_predictors, new = new_predictors))
+}
+```
+
+
+```{r metric-helper}
+get_scores <- function(actual, probability) {
+  predicted <- ifelse(probability >= 0.50, "Yes", "No")
+  # TP/TN are correct decisions; FP/FN are false alarms and missed cases.
+  TP <- sum(predicted == "Yes" & actual == "Yes")
+  TN <- sum(predicted == "No" & actual == "No")
+  FP <- sum(predicted == "Yes" & actual == "No")
+  FN <- sum(predicted == "No" & actual == "Yes")
+  accuracy <- (TP + TN) / length(actual)
+  # Precision is undefined if the model predicts no disease cases.
+  precision <- if (TP + FP == 0) NA_real_ else TP / (TP + FP)
+  recall <- TP / (TP + FN)
+  specificity <- TN / (TN + FP)
+  f1 <- 2 * TP / (2 * TP + FP + FN)
+  # Set direction explicitly so a poor model cannot have its ROC reversed.
+  curve <- pROC::roc(actual, probability, levels = c("No", "Yes"),
+                     direction = "<", quiet = TRUE)
+  c(Accuracy = accuracy, Precision = precision, Recall = recall,
+    Specificity = specificity, F1 = f1, AUC = as.numeric(pROC::auc(curve)))
+}
+```
+
+
+
+
+```{r shared-folds}
+# Build five independent sets of stratified folds, each numbered 1 to 10.
+set.seed(123)
+# Each row is one training patient; each column is one repetition.
+folds <- matrix(NA_integer_, nrow = nrow(training), ncol = 5)
+for (repeat_number in 1:5) {
+  for (group in c("No", "Yes")) {
+    rows <- which(training$target == group)
+    # Distribute each class nearly evenly across folds, then shuffle its assignments.
+    folds[rows, repeat_number] <- sample(rep(1:10, length.out = length(rows)))
+  }
+}
+```
+
+
+##
+
+5 repetitions × 10 folds = 50 training/validation splits. On each split, 3 models are trained and tested. Therefore, 50 × 3 = 150 model fits.
+
+
+## Comment
+
+The code below performs repeated 10-fold cross-validation to evaluate three classification models. The process is repeated five times, producing 50 training-validation splits. For every split, Logistic Regression, Decision Tree, and Random Forest are trained using the training portion and evaluated on the same validation portion. The models produce probabilities of heart disease, which are used to calculate Accuracy, Precision, Recall, Specificity, F1-score, and AUC. Finally, the mean and standard deviation of each metric are calculated across the 50 validation folds to show the average performance and consistency of each model.
+
+```{r cross-validation, cache=FALSE}
+# Fit 3 models on each of 50 training/validation splits: 150 fits in total.
+cv_results <- data.frame()
+for (repeat_number in 1:5) {
+  for (fold_number in 1:10) {
+    # The same fitting and validation rows are used for all three models.
+    validation_rows <- which(folds[, repeat_number] == fold_number)
+    fit_data <- training[-validation_rows, ]
+    validation_data <- training[validation_rows, ]
+    # Relearn LR scaling here, inside the fold, to prevent data leakage.
+    prepared <- prepare_data(fit_data, validation_data)
+    fit_x <- prepared$train
+    valid_x <- prepared$new
+    # Trees use full category indicators and unscaled continuous measurements.
+    tree_prepared <- prepare_data(fit_data, validation_data, lr = FALSE)
+    tree_fit_x <- tree_prepared$train
+    tree_valid_x <- tree_prepared$new
+    fit_y <- fit_data$target
+
+    # binomial() fits a binary logistic model. The dot uses all supplied predictors.
+    lr <- glm(fit_y ~ ., data = fit_x, family = binomial())
+    # xval = 0 disables rpart's additional internal CV; we supply shared folds ourselves.
+    dt <- rpart(fit_y ~ ., data = tree_fit_x, method = "class",
+                parms = list(split = "gini"),
+                control = rpart.control(cp = 0.01, minsplit = 20, maxdepth = 5, xval = 0))
+    # Give each forest a reproducible seed without changing the shared fold assignments.
+    set.seed(123 + 10 * repeat_number + fold_number)
+    rf <- randomForest(x = tree_fit_x, y = fit_y, ntree = 500,
+                       mtry = floor(sqrt(ncol(tree_fit_x))))
+
+    # Save the probability of disease (Yes), not the predicted class.
+    probabilities <- list(
+      "Logistic Regression" = predict(lr, valid_x, type = "response"),
+      "Decision Tree" = predict(dt, tree_valid_x, type = "prob")[, "Yes"],
+      "Random Forest" = predict(rf, tree_valid_x, type = "prob")[, "Yes"])
+    for (model in names(probabilities)) {
+      scores <- get_scores(validation_data$target, probabilities[[model]])
+      cv_results <- rbind(cv_results, data.frame(Model = model,
+        # t() turns the named metric vector into one row.
+        Repeat = repeat_number, Fold = fold_number, t(scores), check.names = FALSE))
+    }
+  }
+}
+
+# Summarise each metric across the 50 validation folds for each model.
+metrics <- c("Accuracy", "Precision", "Recall", "Specificity", "F1", "AUC")
+cv_summary <- data.frame()
+for (model in unique(cv_results$Model)) {
+  for (metric in metrics) {
+    values <- cv_results[cv_results$Model == model, metric]
+    cv_summary <- rbind(cv_summary, data.frame(Model = model, Metric = metric,
+      Mean = mean(values, na.rm = TRUE), SD = sd(values, na.rm = TRUE),
+      Valid_folds = sum(!is.na(values))))
+  }
+}
+kable(cv_summary, digits = 3, caption = "Table 4.7: Performance across 50 validation folds")
+```
+
+
+
+# 4.5 Final fitted models and test performance
+
+```{r final-models}
+# Refit preprocessing once using all training patients, then apply it to the test set.
+prepared <- prepare_data(training, testing)
+train_x <- prepared$train
+test_x <- prepared$new
+tree_prepared <- prepare_data(training, testing, lr = FALSE)
+tree_train_x <- tree_prepared$train
+tree_test_x <- tree_prepared$new
+train_y <- training$target
+
+logistic_model <- glm(train_y ~ ., data = train_x, family = binomial())
+tree_model <- rpart(train_y ~ ., data = tree_train_x, method = "class",
+  parms = list(split = "gini"),
+  control = rpart.control(cp = 0.01, minsplit = 20, maxdepth = 5, xval = 0))
+set.seed(123)
+forest_model <- randomForest(x = tree_train_x, y = train_y, ntree = 500,
+                            mtry = floor(sqrt(ncol(tree_train_x))), importance = TRUE)
+
+# Evaluate the untouched test set using the final training fits.
+test_probabilities <- list(
+  "Logistic Regression" = predict(logistic_model, test_x, type = "response"),
+  "Decision Tree" = predict(tree_model, tree_test_x, type = "prob")[, "Yes"],
+  "Random Forest" = predict(forest_model, tree_test_x, type = "prob")[, "Yes"])
+test_results <- data.frame()
+for (model in names(test_probabilities)) {
+  scores <- get_scores(testing$target, test_probabilities[[model]])
+  test_results <- rbind(test_results, data.frame(Model = model, t(scores), check.names = FALSE))
+}
+kable(test_results, digits = 3, caption = "Table 4.8: Performance on the untouched test set")
+```
+
+## comment for the above code
+
+After cross-validation, each model is refitted using the entire training dataset. Logistic Regression uses standardized continuous predictors and reference-category encoding, while the Decision Tree and Random Forest use original continuous measurements and full category indicators. The fitted models are then applied to the previously untouched test set to obtain disease probabilities. These probabilities are converted into predictions using a 0.50 threshold, and Accuracy, Precision, Recall, Specificity, F1-score, and AUC are calculated. Confusion matrices are also produced to show the numbers of true positives, true negatives, false positives, and false negatives for each model.
+
+```{r confusion-matrices, results='asis'}
+for (model in names(test_probabilities)) {
+  predicted <- factor(ifelse(test_probabilities[[model]] >= 0.5, "Yes", "No"),
+                      levels = c("No", "Yes"))
+  cat("\n\n**", model, "**\n\n", sep = "")
+  print(kable(table(Actual = testing$target, Predicted = predicted)))
+  cat("\n\nRows are actual classes; columns are predicted classes.\n\n")
+}
+```
+
+
+## comment for code below
+For each final model, it takes the predicted disease probabilities from the untouched test set and uses them to construct an ROC curve. The ROC curve shows the relationship between sensitivity and false-positive rate across different probability thresholds. The code also calculates the AUC and its 95% confidence interval, then displays the three ROC curves and an AUC summary table.
+
+
+```{r roc-curves, fig.height=6}
+# Build each ROC curve from probabilities, not from thresholded class labels.
+roc_curves <- list()
+roc_plot_data <- data.frame()
+auc_intervals <- data.frame()
+
+for (model in names(test_probabilities)) {
+  curve <- pROC::roc(
+    testing$target, test_probabilities[[model]],
+    levels = c("No", "Yes"), direction = "<", quiet = TRUE
+  )
+  roc_curves[[model]] <- curve
+
+  # x = false-positive rate; y = sensitivity. Both axes run from zero to one.
+  model_curve <- data.frame(
+    Model = model,
+    False_positive_rate = 1 - curve$specificities,
+    Sensitivity = curve$sensitivities
+  )
+  roc_plot_data <- rbind(roc_plot_data, model_curve)
+
+ 
+  interval <- pROC::ci.auc(curve, method = "delong")
+  auc_intervals <- rbind(auc_intervals, data.frame(
+    Model = model, AUC = as.numeric(interval[2]),
+    Lower95 = as.numeric(interval[1]), Upper95 = as.numeric(interval[3])
+  ))
+}
+
+# geom_path preserves ROC point order, including vertical segments at tied x-values.
+ggplot(roc_plot_data, aes(x = False_positive_rate, y = Sensitivity,
+                        colour = Model, linetype = Model)) +
+  geom_abline(intercept = 0, slope = 1, colour = "grey60", linetype = "dotted") +
+  geom_path(linewidth = 0.9) +
+  scale_colour_manual(values = c("Logistic Regression" = "#2878A5",
+                                "Decision Tree" = "#C66B28", "Random Forest" = "#63752C")) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(title = "ROC curves on the held-out test set",
+       x = "False-positive rate (1 - specificity)", y = "Sensitivity") +
+  theme(legend.position = "bottom")
+kable(auc_intervals, digits = 3, caption = "Table 4.9: AUC and DeLong 95% confidence intervals")
+```
+
+# 4.6 Interpretation and diagnostics
+
+## 4.6.1 Logistic Regression
+
+```{r odds-ratios}
+# glm returns log-odds coefficients and their standard errors.
+# Exponentiating the coefficient and its Wald interval gives the odds ratio interval.
+coefficients <- summary(logistic_model)$coefficients
+odds_ratios <- data.frame(Term = rownames(coefficients),
+  OR = exp(coefficients[, 1]),
+  Lower95 = exp(coefficients[, 1] - 1.96 * coefficients[, 2]),
+  Upper95 = exp(coefficients[, 1] + 1.96 * coefficients[, 2]),
+  P = coefficients[, 4])
+kable(odds_ratios, digits = 3, caption = "Table 4.10: Adjusted odds ratios with Wald intervals")
+```
+
+
+## comment on the code below
+
+This diagnostic analysis assesses the assumptions and stability of the Logistic Regression model. VIF and correlation matrices are used to investigate multicollinearity among predictors, Cook's distance identifies observations that may have a relatively large influence on the fitted model, the convergence check confirms whether the model fitting procedure successfully converged, and a comparison with a spline-based model assesses whether allowing nonlinear relationships for continuous predictors provides evidence of improved model fit.
+
+
+```{r logistic-diagnostics}
+# Regress each predictor on the others to calculate its ordinary VIF.
+vif_table <- data.frame()
+for (variable in names(train_x)) {
+  other_variables <- setdiff(names(train_x), variable)
+  # A predictor explained well by the others has a high R-squared and a high VIF.
+  auxiliary <- lm(train_x[[variable]] ~ ., data = train_x[, other_variables])
+  vif_table <- rbind(vif_table, data.frame(Variable = variable,
+    VIF = 1 / (1 - summary(auxiliary)$r.squared)))
+}
+kable(vif_table, digits = 2, caption = "Table 4.11: VIF for each encoded predictor")
+kable(cor(train_x), digits = 2, caption = "Table 4.12: Correlations among encoded predictors")
+
+influence <- cooks.distance(logistic_model)
+# Each vertical line is one training patient's influence on the fitted LR.
+# The dashed guide flags cases for review; it is not a deletion rule.
+influence_plot_data <- data.frame(
+  Training_row = seq_along(influence), Cooks_distance = as.numeric(influence)
+)
+ggplot(influence_plot_data, aes(x = Training_row, y = Cooks_distance)) +
+  geom_segment(aes(xend = Training_row, yend = 0), colour = "#2878A5") +
+  geom_hline(yintercept = 4 / nrow(training), linetype = "dashed", colour = "#C66B28") +
+  labs(title = "Influence on Logistic Regression", x = "Row within training set",
+       y = "Cook's distance", subtitle = "Dashed line: 4 / training sample size")
+influential_rows <- data.frame(Original_row = train_rows[influence > 4 / nrow(training)],
+                             Cooks_distance = influence[influence > 4 / nrow(training)])
+kable(influential_rows, digits = 3, caption = "Table 4.13: Rows exceeding the influence guide")
+cat("Logistic model converged:", logistic_model$converged, "\n")
+
+# A diagnostic extension checks whether smooth curves improve on straight log-odds.
+# This is a diagnostic only; the prespecified linear model stays in the comparison.
+nonlinear_model <- glm(train_y ~ . - age - trestbps - chol - thalach - oldpeak +
+  splines::ns(age, df = 3) + splines::ns(trestbps, df = 3) +
+  splines::ns(chol, df = 3) + splines::ns(thalach, df = 3) +
+  splines::ns(oldpeak, df = 3), data = train_x, family = binomial())
+anova(logistic_model, nonlinear_model, test = "Chisq")
+```
+## Interpretation
+VIF values above five warrant review, while Cook's distance above 4 divided by the training sample size is a flag for inspection, not an automatic deletion rule. The spline comparison is a joint exploratory check
+of linearity in the log-odds. A small p-value suggests that the linear specification may miss curvature. Its many additional parameters and the small sample limit the strength of this diagnostic.
+
+## 4.6.2 Decision Tree
+
+```{r tree-interpretation, fig.height=7}
+# ggdendro extracts coordinates from the existing tree; it does not fit a new model.
+# Uniform spacing gives each split depth the same vertical distance.
+tree_plot_data <- ggdendro::dendro_data(tree_model, uniform = TRUE)
+
+# Terminal nodes are stored in left-to-right order in the fitted tree frame.
+# Add the training-node disease proportion and sample size to each terminal label.
+leaf_nodes <- tree_model$frame[tree_model$frame$var == "<leaf>", ]
+leaf_probability <- leaf_nodes$yval2[, 5]  # Probability of the second class, Yes.
+tree_plot_data$leaf_labels$label <- paste0(
+  trimws(tree_plot_data$leaf_labels$label),
+  "\nP = ", round(leaf_probability, 2), "\nn = ", leaf_nodes$n
+)
+
+# Internal labels state the condition: follow left if true and right if false.
+# Terminal proportions describe training nodes, not validated subgroup risks.
+ggplot() +
+  geom_segment(data = tree_plot_data$segments,
+               aes(x = x, y = y, xend = xend, yend = yend), colour = "grey40") +
+  geom_label(data = tree_plot_data$labels, aes(x = x, y = y, label = label),
+             size = 3.3, fill = "white") +
+  geom_label(data = tree_plot_data$leaf_labels, aes(x = x, y = y, label = label),
+             size = 3, fill = "#E5F0F6") +
+  scale_x_continuous(expand = expansion(mult = 0.07)) +
+  scale_y_continuous(expand = expansion(mult = 0.1)) +
+  labs(title = "Decision Tree fitted to the training set",
+       subtitle = "Left: condition true | Right: false | P: training disease proportion") +
+  theme_void() +
+  theme(plot.title = element_text(size = 14), plot.subtitle = element_text(size = 10))
+rpart.rules(tree_model, digits=3, roundint=FALSE)
+tree_importance <- tree_model$variable.importance
+if (!is.null(tree_importance)) {
+  kable(data.frame(Variable = names(tree_importance), Importance = as.vector(tree_importance)),
+        digits = 3, caption = "Table 4.14: Decision Tree split importance")
+}
+# These scaling values apply to LR only; tree thresholds are in original units.
+scaling <- data.frame(Variable = continuous,
+  Mean = sapply(training[, continuous], mean), SD = sapply(training[, continuous], sd))
+kable(scaling, digits = 3, caption = "Table 4.15: Training values for interpreting tree thresholds")
+```
+
+
+## 4.6.3 Random Forest and comparison of clinical predictors
+
+```{r forest-importance}
+# Both measures use the fitted forest's training/bootstrap information.
+# Permutation importance measures the decrease in out-of-bag accuracy.
+impurity <- importance(forest_model, type = 2)[, 1]
+permutation <- importance(forest_model, type = 1, scale = FALSE)[, 1]
+importance_table <- data.frame(Encoded = names(impurity),
+                              Impurity = impurity, Permutation = permutation)
+# Match exact indicator names so thalach is not accidentally grouped with thal.
+importance_table$Clinical <- importance_table$Encoded
+for (variable in c("cp", "restecg", "slope", "thal")) {
+  importance_table$Clinical[importance_table$Encoded %in% paste0(variable, levels(heart[[variable]]))] <- variable
+}
+# Sum indicators belonging to the same original clinical variable.
+clinical_importance <- aggregate(cbind(Impurity, Permutation) ~ Clinical,
+                                data = importance_table, FUN = sum)
+clinical_importance <- clinical_importance[order(-clinical_importance$Permutation), ]
+kable(clinical_importance, digits = 4,
+      caption = "Table 4.16: Random Forest importance combined by clinical variable")
+# Sort bars by their value. Keep negative values: they can indicate noise.
+ggplot(clinical_importance,
+       aes(x = reorder(Clinical, Permutation), y = Permutation)) +
+  geom_col(fill = "#2878A5", width = 0.7) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  coord_flip() +
+  labs(title = "Random Forest permutation importance", x = "Clinical predictor",
+       y = "Sum of indicator importance scores",
+       subtitle = "Out-of-bag accuracy decrease; larger positive values indicate greater importance")
+```
+## Interpretation
+
+The largest summed permutation importance is for ca. Summing indicator importance provides the descriptive grouping specified in Chapter Three; it is not the same as jointly permuting the entire clinical variable. Importance can be affected by correlated predictors and the number of categories. Negative permutation values are retained and can indicate noise. These rankings should be compared with Logistic Regression uncertainty and the actual tree rules, rather than treated as significance tests or causal rankings.
